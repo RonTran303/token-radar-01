@@ -50,6 +50,33 @@ if (issue !== null) {
   process.exit(1);
 }
 
+// radar-2's own audit of the board it just built, beyond the gate's checks: every watchlist
+// slug present exactly once, ranks a clean 1..N ladder, values never rising as rank ascends,
+// and every row carrying a farm plan whose last step is the costed verdict. A board that
+// fails its own audit is refused here, before a single byte is written to /output.
+function auditBoard(rows: typeof board, watchlist: string[]): string | null {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.slug)) return `slug ${row.slug} appears twice`;
+    seen.add(row.slug);
+  }
+  for (const slug of watchlist) if (!seen.has(slug)) return `watchlist slug ${slug} is missing`;
+  const byRank = [...rows].sort((a, b) => a.rank - b.rank);
+  for (let i = 0; i < byRank.length; i++) {
+    const row = byRank[i]!;
+    if (row.rank !== i + 1) return `rank ladder breaks at position ${i + 1}`;
+    if (i > 0 && row.implied_value_usd > byRank[i - 1]!.implied_value_usd) return `value rises at rank ${row.rank}`;
+    const last = row.farm_steps[row.farm_steps.length - 1] ?? '';
+    if (!last.startsWith('Verdict ')) return `row ${row.slug} ends its farm plan without the verdict step`;
+  }
+  return null;
+}
+const audit = auditBoard(board, snapshot.watchlist);
+if (audit !== null) {
+  process.stderr.write(`token radar: radar-2 audit refused its own board: ${audit}\n`);
+  process.exit(1);
+}
+
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
 writeFileSync(join(out, 'data.js'), dataScript(radar));
@@ -85,7 +112,9 @@ for (const name of shots) {
 // The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
+const fittedStats = radar.fitted as { loo_median_miss?: number; starter_loo_median_miss?: number; noise_loo_median_miss?: number } | null;
 process.stdout.write(
+  `token radar: radar-2 audit passed: ${board.length} rows, watchlist ${snapshot.watchlist.length}/${snapshot.watchlist.length}, blind LOO x${fittedStats?.loo_median_miss ?? '?'} vs starter x${fittedStats?.starter_loo_median_miss ?? '?'} vs noise x${fittedStats?.noise_loo_median_miss ?? '?'}\n` +
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
